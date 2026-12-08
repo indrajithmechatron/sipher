@@ -5,15 +5,17 @@
 #   1. arecord streams 16 kHz mono frames from the USB mic
 #   2. Adaptive energy VAD detects an utterance and captures it until silence
 #   3. WAV goes to Groq whisper-large-v3-turbo for transcription
-#   4. Transcript must contain the wake word ("sipher" / "buddy") to open an
-#      ACTIVE session; follow-ups stay active for SIPHER_ACTIVE_SECONDS
+#   4. Transcript must contain the wake word ("sipher" / "buddy") to open the
+#      chat; with SIPHER_ACTIVE_SECONDS=0 (default) the chat stays open until
+#      the service restarts, so you only say the wake word once.
 #   5. Question goes to Groq openai/gpt-oss-20b, short spoken-style answer;
 #      data questions get live /api/voice/context telemetry in the prompt
 #   6. "rotate channel 0 to 100 degrees" is parsed and sent to the robot bridge
 #      through the command endpoint (/api/voice/command)
 #   7. Every transcript/action/answer is mirrored to the dashboard
-#      (/api/voice/log) so the voice console and agents see it live
-#   8. Answer is spoken with piper (if installed) or espeak
+#      (/api/voice/log) so the voice console, the TFT chat view and other
+#      agents see it live
+#   8. Answer is spoken with piper/espeak only when SIPHER_TTS=1
 #
 # Secrets: GROQ_API_KEY is read from the environment — never committed.
 # Run: python3 agent.py   (or via deploy/systemd/sipher-voice.service)
@@ -21,8 +23,9 @@
 # Env vars:
 #   GROQ_API_KEY          required for cloud STT/LLM
 #   SIPHER_MIC            ALSA device (default plughw:CARD=Device,DEV=0)
-#   SIPHER_ACTIVE_SECONDS follow-up window after a wake word (default 25)
-#   SIPHER_AGENT_MODEL    chat model (default llama-3.1-8b-instant)
+#   SIPHER_ACTIVE_SECONDS 0 = sticky chat after the wake word (default)
+#   SIPHER_TTS            1 = speak answers (default 0: text on the TFT only)
+#   SIPHER_AGENT_MODEL    chat model (default openai/gpt-oss-20b)
 
 import io
 import json
@@ -45,9 +48,13 @@ RATE = 16000
 FRAME_MS = 200                      # arecord chunk size
 FRAME_BYTES = RATE * 2 * FRAME_MS // 1000   # S16_LE mono
 SILENCE_END_S = 0.9                 # trailing silence that closes an utterance
-MAX_UTTERANCE_S = 12.0              # hard cap so runaway noise still gets sent
-ACTIVE_SECONDS = float(os.getenv("SIPHER_ACTIVE_SECONDS", "25"))
+MAX_UTTERANCE_S = 20.0              # hard cap so runaway noise still gets sent
+VAD_DELTA = float(os.getenv("SIPHER_VAD_DELTA", "40"))  # rms above floor to count as speech
+ACTIVE_SECONDS = float(os.getenv("SIPHER_ACTIVE_SECONDS", "0"))
 CHAT_MODEL = os.getenv("SIPHER_AGENT_MODEL", "openai/gpt-oss-20b")
+SESSION_STICKY = ACTIVE_SECONDS <= 0        # wake once, then keep answering
+TTS_ENABLED = os.getenv("SIPHER_TTS", "0").strip().lower() in (
+    "1", "true", "yes", "on")               # text-only on the TFT by default
 API = os.getenv("SIPHER_API", "http://127.0.0.1:8888").rstrip("/")
 STT_MODEL = "whisper-large-v3-turbo"
 WAKE_WORDS = ("sipher", "cipher", "cypher", "sifer", "syfer", "buddy")
@@ -166,6 +173,10 @@ def parse_servo(text):
 
 def speak(text, speaking_flag):
     """TTS off the hot path; the mic is ignored while the flag is set."""
+    if not TTS_ENABLED:
+        print("say:", text, flush=True)
+        return
+
     def run():
         speaking_flag.set()
         try:
@@ -248,10 +259,19 @@ class Listener:
     """arecord pipe → adaptive energy VAD → utterance byte buffer."""
 
     def __init__(self):
-        self.proc = subprocess.Popen(
-            ["arecord", "-D", MIC, "-f", "S16_LE", "-r", str(RATE),
-             "-c", "1", "-t", "raw", "-q"],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        mic = MIC
+        if mic.startswith("pw:"):
+            mic = mic[3:]
+        if mic.startswith(("bluez_input.", "alsa_input.", "pipewire:")):
+            target = mic.split("pipewire:", 1)[1] if mic.startswith("pipewire:") else mic
+            cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                   "-f", "pulse", "-i", target,
+                   "-f", "s16le", "-acodec", "pcm_s16le",
+                   "-ac", "1", "-ar", str(RATE), "-"]
+        else:
+            cmd = ["arecord", "-D", mic, "-f", "S16_LE", "-r", str(RATE),
+                   "-c", "1", "-t", "raw", "-q"]
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.floor = 300.0          # ambient noise floor, adapts over time
 
     def read_frame(self):
@@ -271,9 +291,10 @@ class Listener:
         chunks = []
         while True:
             frame = self.read_frame()
-            loud = rms(frame) > self.floor + 150
-            # the floor only drops so constant noise never mutes the mic
-            self.floor = max(50.0, self.floor * 0.995 + rms(frame) * 0.005)
+            level = rms(frame)
+            loud = level > self.floor + VAD_DELTA
+            # adapt floor to ambient noise (slowly)
+            self.floor = max(50.0, self.floor * 0.995 + level * 0.005)
             if speaking.is_set():
                 pre = []; chunks = []; voiced = 0; silence = 0
                 continue
@@ -295,15 +316,33 @@ class Listener:
                         return b"".join(chunks)
                 else:
                     pre.append(frame)
+                    if len(pre) > 3:          # keep ~0.6 s of pre-roll only
+                        pre = pre[-3:]
 
 
 def main():
     if CLIENT is None:
         sys.exit("GROQ_API_KEY missing — set it or use ~/.config/sipher/voice.env")
     speaking = threading.Event()
-    lis = Listener()
+    while True:
+        lis = None
+        try:
+            lis = Listener()
+            print(f"listening on {MIC} — say 'sipher' or 'buddy'", flush=True)
+            serve(lis, speaking)
+        except KeyboardInterrupt:
+            raise
+        except Exception as e:
+            print("audio stream error:", e, "— restarting in 2s", flush=True)
+            try:
+                lis.proc.kill()
+            except Exception:
+                pass
+            time.sleep(2)
+
+
+def serve(lis, speaking):
     active_until = 0.0
-    print(f"listening on {MIC} — say 'sipher' or 'buddy'", flush=True)
     while True:
         audio = lis.utterance(speaking)
         text = transcribe(wav_bytes(audio))
@@ -311,6 +350,7 @@ def main():
             continue
         now = time.time()
         woke = any(w in text for w in WAKE_WORDS)
+        chat_open = bool(re.search(r"\b(open|show)\b.*\b(chat|conversation|dashboard)\b|\bchat\s*box\b", text))
         if woke:
             body = re.sub(r"\b(?:sipher|cipher|cypher|sifer|syfer|buddy)\b", " ", text)
             body = re.sub(r"^(?:hey|ok|okay|yo)\b", " ", body.strip())
@@ -319,17 +359,35 @@ def main():
         else:
             body = text
             tag = "follow-up"
-        if not woke and now > active_until:
-            continue                                   # chatter without wake word
+        if woke or chat_open:
+            # wake word or "open chat box" opens the chat; sticky mode keeps it open
+            active_until = float("inf") if SESSION_STICKY else now + ACTIVE_SECONDS
+        elif now > active_until:
+            continue                                   # chatter before the wake word
         print(f"[{tag}] heard: {body or text!r}", flush=True)
         if not body:                                   # just the wake word
-            active_until = now + ACTIVE_SECONDS
-            publish("wake", "wake word detected")
+            publish("wake", "listening")
             speak("Yes?", speaking)
             continue
-        if woke:
-            active_until = now + ACTIVE_SECONDS
         publish("user", body)
+
+        # Voice command: open/show the TFT conversation view
+        if re.search(r"\b(open|show)\b.*\b(chat|conversation|dashboard)\b|\bchat\s*box\b", body):
+            reply = "Chat is open. I'm listening."
+            print("reply:", reply, flush=True)
+            publish("assistant", reply)
+            active_until = max(active_until, time.time() + 15)
+            speak(reply, speaking)
+            continue
+
+        # Voice command: open/show the TFT conversation view
+        if re.search(r"\b(open|show)\b.*\b(chat|conversation|dashboard)\b|\bchat\s*box\b", body):
+            reply = "Chat is open. I'm listening."
+            print("reply:", reply, flush=True)
+            publish("assistant", reply)
+            active_until = max(active_until, time.time() + 15)
+            speak(reply, speaking)
+            continue
 
         move = parse_servo(body)
         if move:
