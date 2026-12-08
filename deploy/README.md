@@ -21,9 +21,20 @@ Repo location on the Pi: `/home/sipher/sipher`.
 | `sipher-command-endpoint.service` | Layer 4 HTTP API + dashboard (`software/control/`) |
 | `sipher-instincts.service` | Layer 2 instincts loop (`software/robot/`) |
 | `sipher-deploy.service` + `.timer` | Scheduled pull-and-restart |
+| `sipher-pico-flash.service` | Version-checked Pico firmware flash at boot (`deploy/flash_pico.sh`) |
 
 `update.sh` also restarts `sipher-bridge`, `sipher-logger`, and `sipher-voice`
 when they are active. Those units are installed directly on the Pi.
+
+To enable Pico auto-flash on boot (one-time):
+
+```bash
+sudo cp deploy/systemd/sipher-pico-flash.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now sipher-pico-flash.service
+```
+
+Or run it by hand after a deploy: `/home/sipher/sipher/deploy/flash_pico.sh`.
 
 ## Mode A: Cron (simple)
 

@@ -1,0 +1,16 @@
+[Unit]
+Description=Sipher Pico firmware auto-flash (version-checked)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/home/sipher/sipher/deploy/flash_pico.sh
+WorkingDirectory=/home/sipher/sipher
+User=sipher
+Group=sipher
+RemainAfterExit=yes
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target
