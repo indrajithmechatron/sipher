@@ -8,8 +8,8 @@ The Pico takes over the ILI9341 whenever the INA219 bus voltage drops below
 | Condition | Result |
 |---|---|
 | `voltage_v < 5.00` | Enter the warning screen immediately |
-| `voltage_v >= 5.20` | Leave the warning and restore the previous view |
-| 5.00 – 5.20 V | Stay in the warning (hysteresis, avoids flicker on a sagging rail) |
+| `voltage_v >= 6.00` | Leave the warning and restore the previous view |
+| 5.00 – 6.00 V | Stay in the warning (hysteresis, avoids flicker while charging) |
 
 The screen overrides every view — dashboard, servo screen and the image view.
 When the rail recovers, the Pico repaints whatever was active before (dashboard,
@@ -40,7 +40,7 @@ All thresholds live together in `software/firmware/pico_main.py`:
 
 ```python
 _BATT_WARN_V = 5.0        # enter warning below this
-_BATT_CLEAR_V = 5.2       # leave warning at or above this
+_BATT_CLEAR_V = 6.0       # leave warning at or above this (battery charged)
 _BATT_ANIM_MS = 250       # animation frame period
 ```
 

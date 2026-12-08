@@ -14,7 +14,7 @@ try:
 except ImportError:
     uselect = None
 
-FW_VERSION = "sipher-pico-main-v9"
+FW_VERSION = "sipher-pico-main-v10"
 
 # ---------------------------------------------------------------------------
 # Hardware init — dual I2C buses
@@ -2146,7 +2146,7 @@ _last_sensors = None
 
 # --- Low-battery charger takeover (TFT) ---
 _BATT_WARN_V = 5.0        # below this bus voltage: battery warning screen
-_BATT_CLEAR_V = 5.2       # recovered above this: return to the normal screen
+_BATT_CLEAR_V = 6.0       # charged back up to this: return to the normal screen
 _BATT_ANIM_MS = 250       # animation frame period
 _batt_warn = False
 _batt_demo = False

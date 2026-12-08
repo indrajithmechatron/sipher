@@ -29,7 +29,7 @@ copy it to the Pico separately.
 
 Below **5.0 V** on the INA219 bus the firmware takes over the TFT with the
 uploaded battery image (`anime.rgb565`), blinking only its red level bar; it
-returns to the previous view at **5.2 V**. If the image is missing it falls
+returns to the previous view at **6.0 V**. If the image is missing it falls
 back to a drawn glyph. Thresholds and the layout live in
 `tft_render_low_battery()` and the `_BATT_*` constants in `pico_main.py`.
 

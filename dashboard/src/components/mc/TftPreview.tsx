@@ -217,7 +217,7 @@ export function TftPreview() {
           <div className="space-y-2 border-t border-hairline pt-3 font-mono text-[10px]">
             <Row label="state" value="LOW BATTERY" tone="danger" />
             <Row label="enter" value="< 5.00 V" />
-            <Row label="clear" value="≥ 5.20 V" />
+            <Row label="clear" value="≥ 6.00 V" />
             <Row label="blink" value="1 Hz" />
             <Row label="phase" value={String(phase)} />
           </div>
@@ -236,9 +236,9 @@ export function TftPreview() {
           </button>
 
           <p className="font-mono text-[9px] leading-relaxed text-muted-foreground/70">
-            Hysteresis 5.00 / 5.20 V prevents flicker on a sagging rail. The
-            real screen is a full takeover, so it is visible from every firmware
-            view.
+            Hysteresis 5.00 / 6.00 V: the warning stays up while the battery
+            charges back to 6 V. The real screen is a full takeover, so it is
+            visible from every firmware view.
           </p>
         </div>
       </aside>
