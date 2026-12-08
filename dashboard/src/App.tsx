@@ -14,6 +14,7 @@ import { ProjectManager, PROJECTS, type Project } from "@/components/mc/ProjectM
 import { CustomerDashboard } from "@/components/mc/CustomerDashboard";
 import { CameraMap, MemoryViewer, MissionEditor } from "@/components/mc/Panels";
 import { ServoCalibrate } from "@/components/mc/ServoCalibrate";
+import { TftPreview } from "@/components/mc/TftPreview";
 import { PRESETS, TABS, TERMINALS, type PresetId } from "@/components/mc/data";
 import { useSipherTelemetry } from "@/components/mc/sipher";
 import { THEMES, useTheme } from "@/components/mc/theme";
@@ -126,6 +127,8 @@ export default function App() {
     switch (id) {
       case "digital-twin":
         return <DigitalTwin tele={tele} />;
+      case "tft-preview":
+        return <TftPreview />;
       case "ai-monitor":
         return (
           <AiOperations

@@ -11,7 +11,7 @@ export const PRESETS: { id: PresetId; label: string; short: string; tabs: string
     id: "robot-control",
     label: "Robot Control",
     short: "CTL",
-    tabs: ["digital-twin", "camera-map", "ai-monitor", "voice-console"],
+    tabs: ["tft-preview", "digital-twin", "camera-map", "ai-monitor", "voice-console"],
   },
   {
     id: "development",
@@ -36,6 +36,7 @@ export const PRESETS: { id: PresetId; label: string; short: string; tabs: string
 ];
 
 export const TABS: Record<string, { title: string; kind: string }> = {
+  "tft-preview": { title: "TFT Display", kind: "viewport" },
   "digital-twin": { title: "Digital Twin", kind: "viewport" },
   "mission-editor": { title: "Mission Editor", kind: "graph" },
   "camera-map": { title: "Camera / Map", kind: "vision" },

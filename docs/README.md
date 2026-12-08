@@ -19,6 +19,7 @@ index behind it.
 |---|---|
 | [`pi-setup.md`](./pi-setup.md) | Pi 4 network, audio, Pico, SSH access |
 | [`hardware/pico-wiring.md`](./hardware/pico-wiring.md) | Pin mapping and wiring for the Pico 2 W |
+| [`hardware/tft-low-battery.md`](./hardware/tft-low-battery.md) | Low-voltage charger animation on the TFT, thresholds and bench demo |
 | [`../deploy/README.md`](../deploy/README.md) | Auto-deploy, systemd units, SSH key setup |
 
 ## Layer notes

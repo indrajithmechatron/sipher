@@ -14,7 +14,7 @@ try:
 except ImportError:
     uselect = None
 
-FW_VERSION = "sipher-pico-main-v6"
+FW_VERSION = "sipher-pico-main-v9"
 
 # ---------------------------------------------------------------------------
 # Hardware init — dual I2C buses
@@ -1071,6 +1071,8 @@ def cmd_sensors():
         "i2c1": _scan_cache["i2c1"],
         "estop": _estop_active,
         "admin_unlocked": _admin_unlocked,
+        "batt_warn": _batt_warn,
+        "batt_demo": _batt_demo,
         "_meta": {
             "pico": pico_online,
             "pico_age_ms": pico_age_ms,
@@ -1309,7 +1311,8 @@ def cmd_clear():
 
 def tft_render_dashboard(s):
     """Render the original compact dashboard to the ILI9341 (landscape 320x240)."""
-    global _op_mode
+    if _batt_warn:
+        return tft_render_low_battery(_batt_last_v, _batt_anim_phase)
     try:
         import framebuf
     except Exception:
@@ -1350,9 +1353,8 @@ def tft_render_dashboard(s):
             fb.text("V:  " + str(v) + " V", 6, y + 16, WHITE)
             fb.text("I:  " + str(i) + " mA", 6, y + 26, WHITE)
             fb.text("P:  " + str(p) + " mW", 6, y + 36, WHITE)
-            if isinstance(v, (int, float)) and v < _LOW_BATT_V and v > 0:
+            if isinstance(v, (int, float)) and 0 < v < _BATT_WARN_V:
                 fb.text("LOW BATTERY", 6, y + 48, RED)
-                _op_mode = "low_battery"
             else:
                 fb.text("OK", 6, y + 48, GREEN)
         else:
@@ -1429,6 +1431,8 @@ def tft_render_dashboard(s):
 def tft_render_servo():
     """Render a servo control screen on the TFT."""
     global _servo_ch, _servo_deg
+    if _batt_warn:
+        return tft_render_low_battery(_batt_last_v, _batt_anim_phase)
     try:
         import framebuf
     except Exception:
@@ -1483,6 +1487,341 @@ def tft_render_servo():
     except Exception as e:
         return {"render": "error", "detail": str(e)}
 
+def _lb_center(fb, y, text, color):
+    """Draw 8px text horizontally centred on the 320px display."""
+    text = str(text)
+    fb.text(text, (320 - len(text) * 8) // 2, y, color)
+
+def _lb_disc(fb, cx, cy, r, color):
+    """Filled circle drawn as horizontal spans (crisp, no anti-aliasing)."""
+    if r <= 0:
+        fb.pixel(cx, cy, color)
+        return
+    r2 = r * r
+    for dy in range(-r, r + 1):
+        dx = int((r2 - dy * dy) ** 0.5)
+        fb.hline(cx - dx, cy + dy, 2 * dx + 1, color)
+
+def _lb_rrect(fb, x, y, w, h, r, color):
+    """Filled rounded rectangle: centre spans plus four corner discs."""
+    if w <= 0 or h <= 0:
+        return
+    if r <= 0:
+        fb.fill_rect(x, y, w, h, color)
+        return
+    if r * 2 > h:
+        r = h // 2
+    if r * 2 > w:
+        r = w // 2
+    fb.fill_rect(x + r, y, w - 2 * r, h, color)
+    fb.fill_rect(x, y + r, w, h - 2 * r, color)
+    _lb_disc(fb, x + r, y + r, r, color)
+    _lb_disc(fb, x + w - r - 1, y + r, r, color)
+    _lb_disc(fb, x + r, y + h - r - 1, r, color)
+    _lb_disc(fb, x + w - r - 1, y + h - r - 1, r, color)
+
+def _lb_rrect_outline(fb, x, y, w, h, r, border, color, bg):
+    _lb_rrect(fb, x, y, w, h, r, color)
+    _lb_rrect(fb, x + border, y + border, w - 2 * border, h - 2 * border,
+              r - border, bg)
+
+def _lb_poly(fb, pts, color):
+    """Scanline-filled polygon, used for the lightning bolt."""
+    n = len(pts)
+    if n < 3:
+        return
+    ys = [p[1] for p in pts]
+    for y in range(min(ys), max(ys) + 1):
+        xs = []
+        for i in range(n):
+            ax, ay = pts[i]
+            bx, by = pts[(i + 1) % n]
+            if ay == by:
+                continue
+            if (ay <= y < by) or (by <= y < ay):
+                xs.append(ax + (bx - ax) * (y - ay) / float(by - ay))
+        xs.sort()
+        i = 0
+        while i + 1 < len(xs):
+            xa = int(xs[i] + 0.5)
+            xb = int(xs[i + 1] + 0.5)
+            if xb >= xa:
+                fb.hline(xa, y, xb - xa + 1, color)
+            i += 2
+
+def _tft_render_low_battery_glyph(voltage=0.0, phase=0):
+    """Fallback low-voltage screen: standard battery + bolt glyph, drawn.
+
+    Used only when the uploaded image (anime.rgb565) cannot be shown. White
+    rounded battery outline with a terminal nub, a red low-level bar at the
+    left and a white lightning bolt. Only the red bar blinks; `phase`
+    advances every _BATT_ANIM_MS.
+    """
+    global _lb_buf
+    try:
+        import framebuf
+    except Exception:
+        return {"render": "no_framebuf"}
+    try:
+        spi = _tft_init_spi()
+        if spi is None:
+            return {"render": "no_spi"}
+        w, h = 320, 240
+        if _lb_buf is None:
+            _lb_buf = bytearray(w * h * 2)
+        fb = framebuf.FrameBuffer(_lb_buf, w, h, framebuf.RGB565)
+        BLACK = 0x0000
+        WHITE = 0xFFFF
+        RED = 0xF800
+
+        fb.fill(BLACK)
+
+        # battery body (rounded outline) + terminal nub
+        bx, by, bw, bh = 67, 84, 172, 72
+        _lb_rrect_outline(fb, bx, by, bw, bh, 14, 6, WHITE, BLACK)
+        _lb_rrect(fb, bx + bw, by + (bh - 26) // 2, 13, 26, 4, WHITE)
+
+        # low-level bar at the left inside the pack — the only moving part
+        if ((phase >> 1) & 1) == 0:
+            fb.fill_rect(bx + 14, by + 11, 11, bh - 22, RED)
+
+        # lightning bolt, centred in the pack
+        cx, cy = bx + bw // 2, by + bh // 2
+        bolt = (
+            (cx + 8, cy - 22),
+            (cx - 16, cy + 3),
+            (cx - 2, cy + 3),
+            (cx - 8, cy + 22),
+            (cx + 16, cy - 4),
+            (cx + 2, cy - 4),
+        )
+        _lb_poly(fb, bolt, WHITE)
+
+        _tft_set_window(0, 0, w - 1, h - 1)
+        _TFT_CS.value(0)
+        _TFT_DC.value(1)
+        spi.write(_lb_buf)
+        _TFT_CS.value(1)
+        return {"render": "low_battery", "voltage_v": voltage, "phase": phase}
+    except Exception as e:
+        return {"render": "error", "detail": str(e)}
+
+# Red level bar inside the uploaded low-battery image (320x240 frame).
+_LB_BAR_RECT = (102, 98, 10, 44)
+
+def _tft_fill_rect_spi(x, y, w, h, color):
+    """Fill a rectangle by direct SPI window write (no framebuffer)."""
+    if w <= 0 or h <= 0:
+        return
+    spi = _tft_init_spi()
+    if spi is None:
+        return
+    _tft_set_window(x, y, x + w - 1, y + h - 1)
+    _TFT_CS.value(0)
+    _TFT_DC.value(1)
+    pixel = struct.pack(">H", color & 0xFFFF)
+    chunk = pixel * 1024
+    remaining = w * h
+    while remaining > 0:
+        if remaining >= 1024:
+            spi.write(chunk)
+            remaining -= 1024
+        else:
+            spi.write(pixel * remaining)
+            remaining = 0
+    _TFT_CS.value(1)
+
+def tft_render_low_battery(voltage=0.0, phase=0):
+    """Full-screen low-voltage takeover: the uploaded battery image.
+
+    Blits anime.rgb565 (320x240, uploaded to Pico flash) and blinks only the
+    red level bar inside it: visible for 0.5 s, blacked out for 0.5 s. `phase`
+    advances every _BATT_ANIM_MS via _batt_tick(). If the image file is
+    missing/unreadable, falls back to the drawn glyph screen.
+    """
+    try:
+        spi = _tft_init_spi()
+        if spi is not None:
+            with open("anime.rgb565", "rb") as f:
+                _tft_set_window(0, 0, 319, 239)
+                _TFT_CS.value(0)
+                _TFT_DC.value(1)
+                while True:
+                    data = f.read(8192)
+                    if not data:
+                        break
+                    spi.write(data)
+                _TFT_CS.value(1)
+            if ((phase >> 1) & 1) == 1:
+                bx, by, bw, bh = _LB_BAR_RECT
+                _tft_fill_rect_spi(bx, by, bw, bh, 0x0000)
+            return {"render": "low_battery", "image": "anime.rgb565",
+                    "voltage_v": voltage, "phase": phase}
+    except Exception:
+        pass
+    return _tft_render_low_battery_glyph(voltage, phase)
+
+# ---------------------------------------------------------------------------
+# Voice chat view — Pi voice agent text mirrored onto the TFT
+#   agent.py -> POST /api/voice/log -> command endpoint -> /cmd_raw
+#   -> {"cmd":"voice","user":"...","text":"...","state":"reply","hold_ms":N}
+# ---------------------------------------------------------------------------
+_VOICE_DEFAULT_HOLD_MS = 15000
+_voice_user = ""
+_voice_reply = ""
+_voice_state = "idle"
+_voice_until_ms = 0
+
+def _tft_ascii(text):
+    """Map arbitrary model text into the ILI9341 8x8 font's ASCII range."""
+    out = []
+    for ch in str(text):
+        o = ord(ch)
+        if 32 <= o < 127:
+            out.append(ch)
+        elif ch in ("\u2018", "\u2019"):
+            out.append("'")
+        elif ch in ("\u201c", "\u201d"):
+            out.append('"')
+        elif ch in ("\u2013", "\u2014"):
+            out.append("-")
+        elif ch == "\u2026":
+            out.append("...")
+        else:
+            out.append(" ")
+    return "".join(out)
+
+def _tft_wrap(text, width):
+    """Greedy word-wrap for the 8px font; over-long tokens are split."""
+    words = _tft_ascii(text).replace("\n", " ").split()
+    lines = []
+    cur = ""
+    for word in words:
+        while len(word) > width:
+            if cur:
+                lines.append(cur)
+                cur = ""
+            lines.append(word[:width])
+            word = word[width:]
+        if not word:
+            continue
+        if not cur:
+            cur = word
+        elif len(cur) + 1 + len(word) <= width:
+            cur += " " + word
+        else:
+            lines.append(cur)
+            cur = word
+    if cur:
+        lines.append(cur)
+    return lines
+
+def _voice_active():
+    return _voice_until_ms != 0 and time.ticks_diff(time.ticks_ms(), _voice_until_ms) < 0
+
+def tft_render_chat():
+    """Full-screen chat view: the last thing you said + Sipher's answer."""
+    if _batt_warn:
+        return tft_render_low_battery(_batt_last_v, _batt_anim_phase)
+    try:
+        import framebuf
+    except Exception:
+        return {"render": "no_framebuf"}
+    try:
+        spi = _tft_init_spi()
+        if spi is None:
+            return {"render": "no_spi"}
+        w, h = 320, 240
+        buf = bytearray(w * h * 2)
+        fb = framebuf.FrameBuffer(buf, w, h, framebuf.RGB565)
+        BLACK = 0x0000
+        WHITE = 0xFFFF
+        GREEN = 0x07E0
+        CYAN = 0x07FF
+        GRAY = 0x8410
+        BLUE = 0x001F
+
+        fb.fill(BLACK)
+        fb.fill_rect(0, 0, w, 22, BLUE)
+        fb.text("SIPHER", 6, 7, WHITE)
+        fb.text("VOICE", 268, 7, CYAN)
+
+        y = 30
+        fb.text("YOU", 6, y, CYAN)
+        y += 12
+        you = _tft_wrap(_voice_user, 38)[:3] if _voice_user else []
+        if you:
+            for line in you:
+                fb.text(line, 6, y, WHITE)
+                y += 10
+        else:
+            fb.text("(listening)", 6, y, GRAY)
+            y += 10
+
+        y += 6
+        fb.text("SIPHER", 6, y, GREEN)
+        y += 12
+        if _voice_reply:
+            room = max(1, (h - y - 22) // 10)
+            for line in _tft_wrap(_voice_reply, 38)[:room]:
+                fb.text(line, 6, y, WHITE)
+                y += 10
+        elif _voice_state == "listening":
+            _lb_center(fb, y, "LISTENING...", GREEN)
+        else:
+            fb.text("...", 6, y, GRAY)
+
+        fb.text("mode:" + str(_op_mode), 6, h - 12, GRAY)
+        fb.text("you can talk now", 190, h - 12, GRAY)
+
+        _tft_set_window(0, 0, w - 1, h - 1)
+        _TFT_CS.value(0)
+        _TFT_DC.value(1)
+        spi.write(buf)
+        _TFT_CS.value(1)
+        return {"render": "chat"}
+    except Exception as e:
+        return {"render": "error", "detail": str(e)}
+
+def cmd_voice(p):
+    """Show a voice exchange on the TFT: {user, text, state, hold_ms}."""
+    global _voice_user, _voice_reply, _voice_state, _voice_until_ms
+    state = str(p.get("state") or "reply")
+    user = _tft_ascii(p.get("user") or "").strip()
+    text = _tft_ascii(p.get("text") or "").strip()
+    if state == "clear":
+        _voice_user = ""
+        _voice_reply = ""
+        _voice_state = "idle"
+        _voice_until_ms = 0
+        if _display_view == "dashboard" and not _batt_warn:
+            if _ui_screen == "servo":
+                tft_render_servo()
+            else:
+                tft_render_dashboard(_last_sensors)
+        return {"voice": "cleared"}
+    if user:
+        _voice_user = user[:400]
+    if text:
+        _voice_reply = text[:900]
+    elif state == "listening":
+        _voice_reply = ""
+    _voice_state = state
+    try:
+        hold = int(p.get("hold_ms", _VOICE_DEFAULT_HOLD_MS))
+    except (TypeError, ValueError):
+        hold = _VOICE_DEFAULT_HOLD_MS
+    hold = max(2000, min(hold, 120000))
+    _voice_until_ms = time.ticks_add(time.ticks_ms(), hold)
+    res = None
+    if _display_view == "dashboard" and not _batt_warn:
+        if _ui_screen == "servo":
+            res = tft_render_servo()
+        else:
+            res = tft_render_chat()
+    return {"voice": "ok", "state": state,
+            "render": res.get("render") if isinstance(res, dict) else None}
+
 def cmd_display_view(view=None):
     global _display_view
     if view == "toggle":
@@ -1491,6 +1830,10 @@ def cmd_display_view(view=None):
         _display_view = view
     if _display_view == "image":
         return cmd_show_image()
+    if _ui_screen == "servo":
+        return tft_render_servo()
+    if _voice_active():
+        return tft_render_chat()
     return tft_render_dashboard(_last_sensors)
 
 def cmd_set_mode(mode=None):
@@ -1505,11 +1848,18 @@ def cmd_set_mode(mode=None):
                 pass
             _op_mode = "idle"
     if _display_view == "dashboard":
-        tft_render_dashboard(_last_sensors)
+        if _ui_screen == "servo":
+            tft_render_servo()
+        elif _voice_active():
+            tft_render_chat()
+        else:
+            tft_render_dashboard(_last_sensors)
     return {"mode": _op_mode}
 
 def cmd_show_image():
     """Display the pre-loaded image from flash (anime.rgb565, 320x240 RGB565)."""
+    if _batt_warn:
+        return tft_render_low_battery(_batt_last_v, _batt_anim_phase)
     try:
         with open("anime.rgb565", "rb") as f:
             CHUNK = 8192
@@ -1528,6 +1878,87 @@ def cmd_show_image():
         return {"show_image": "ok"}
     except Exception as e:
         return {"show_image": "error", "detail": str(e)}
+
+def _batt_apply(voltage, demo=False):
+    """Enter/leave the low-battery takeover, with hysteresis on recovery."""
+    global _batt_warn, _batt_demo, _batt_last_v, _batt_prev_mode
+    global _batt_anim_phase, _batt_anim_last_ms, _op_mode, _lb_buf
+    try:
+        voltage = float(voltage)
+    except (TypeError, ValueError):
+        return _batt_warn
+    if demo:
+        _batt_demo = True
+    if voltage <= 0:
+        return _batt_warn
+    _batt_last_v = voltage
+    if not _batt_warn and voltage < _BATT_WARN_V:
+        _batt_prev_mode = _op_mode if _op_mode != "low_battery" else "idle"
+        _batt_warn = True
+        _op_mode = "low_battery"
+        _batt_anim_phase = 0
+        _batt_anim_last_ms = time.ticks_ms()
+        tft_render_low_battery(voltage, 0)
+    elif _batt_warn and not _batt_demo and voltage >= _BATT_CLEAR_V:
+        _batt_warn = False
+        if _op_mode == "low_battery":
+            _op_mode = _batt_prev_mode if _batt_prev_mode in ("idle", "manual", "auto", "steady") else "idle"
+        _lb_buf = None
+        if _display_view == "image":
+            try:
+                cmd_show_image()
+            except Exception:
+                pass
+    return _batt_warn
+
+def _batt_check(sensors):
+    """Feed the latest INA219 voltage into the low-battery state machine."""
+    if _batt_demo:
+        return _batt_warn
+    ina = sensors.get("ina") if isinstance(sensors, dict) else None
+    v = ina.get("voltage_v") if isinstance(ina, dict) else None
+    if isinstance(v, (int, float)):
+        return _batt_apply(v)
+    return _batt_warn
+
+def _batt_tick():
+    """Advance the charger animation while the warning is active."""
+    global _batt_anim_phase, _batt_anim_last_ms
+    if not _batt_warn:
+        return
+    now = time.ticks_ms()
+    if time.ticks_diff(now, _batt_anim_last_ms) < _BATT_ANIM_MS:
+        return
+    _batt_anim_last_ms = now
+    _batt_anim_phase = (_batt_anim_phase + 1) % 16
+    tft_render_low_battery(_batt_last_v, _batt_anim_phase)
+
+def cmd_low_batt_demo(voltage=None, off=False):
+    """Bench test: force the charger screen on/off without a low rail."""
+    global _batt_demo, _batt_warn, _batt_prev_mode, _op_mode, _lb_buf
+    if off:
+        _batt_demo = False
+        if _batt_warn:
+            _batt_warn = False
+            if _op_mode == "low_battery":
+                _op_mode = _batt_prev_mode if _batt_prev_mode in ("idle", "manual", "auto", "steady") else "idle"
+            _lb_buf = None
+            try:
+                if _display_view == "image":
+                    cmd_show_image()
+                elif _ui_screen == "servo":
+                    tft_render_servo()
+                else:
+                    tft_render_dashboard(_last_sensors)
+            except Exception:
+                pass
+        return {"low_batt_demo": "off"}
+    try:
+        voltage = float(voltage) if voltage is not None else 4.8
+    except (TypeError, ValueError):
+        voltage = 4.8
+    _batt_apply(voltage, demo=True)
+    return {"low_batt_demo": "on", "voltage_v": voltage}
 
 def cmd_dashboard(interval_ms):
     global _dashboard_interval, _dashboard_running
@@ -1590,7 +2021,8 @@ def buttons_init():
 
 def _handle_button(name):
     global _ui_selected, _ui_menu_open, _display_view, _op_mode
-    global _ui_screen, _servo_ch, _servo_deg
+    global _ui_screen, _servo_ch, _servo_deg, _voice_until_ms
+    _voice_until_ms = 0        # any button press dismisses the chat overlay
     if _ui_screen == "servo":
         if name == "up":
             _servo_deg = min(180, _servo_deg + 5)
@@ -1677,8 +2109,10 @@ CMD_MAP = {
     "clear": (lambda p: cmd_clear()),
     "show_image": (lambda p: cmd_show_image()),
     "display_view": (lambda p: cmd_display_view(p.get("view"))),
+    "voice": (lambda p: cmd_voice(p)),
     "set_mode": (lambda p: cmd_set_mode(p.get("mode"))),
     "dashboard": (lambda p: cmd_dashboard(p.get("interval_ms", 1000))),
+    "low_batt_demo": (lambda p: cmd_low_batt_demo(p.get("v"), p.get("off", False))),
     "ping": (lambda p: cmd_ping()),
     "time": (lambda p: cmd_set_time(p.get("set", 0)) if "set" in p else cmd_get_time()),
     "status": (lambda p: cmd_status()),
@@ -1709,7 +2143,18 @@ _eye_data = None
 _eye_ok = False
 _op_mode = "idle"               # idle | manual | auto | steady | low_battery | reset
 _last_sensors = None
-_LOW_BATT_V = 10.5
+
+# --- Low-battery charger takeover (TFT) ---
+_BATT_WARN_V = 5.0        # below this bus voltage: battery warning screen
+_BATT_CLEAR_V = 5.2       # recovered above this: return to the normal screen
+_BATT_ANIM_MS = 250       # animation frame period
+_batt_warn = False
+_batt_demo = False
+_batt_last_v = 0.0
+_batt_prev_mode = "idle"
+_batt_anim_phase = 0
+_batt_anim_last_ms = 0
+_lb_buf = None
 
 # --- Button navigation (active-low, internal pull-ups) ---
 # NOTE: GP6 / GP7 are reserved for the E-stop (TTP223) and admin-unlock (TTP223)
@@ -1764,17 +2209,21 @@ def main():
             except Exception:
                 pass
             _status_leds_tick()
+            _batt_tick()
             if _dashboard_running and _dashboard_interval > 0:
                 if time.ticks_diff(time.ticks_ms(), last_tick) >= _dashboard_interval:
                     last_tick = time.ticks_ms()
                     sensors = cmd_sensors()
                     global _last_sensors
                     _last_sensors = sensors
+                    _batt_check(sensors)
                     sensors["cmd"] = "dashboard_tick"
                     print(_json.dumps(sensors))
-                    if _display_view == "dashboard":
+                    if _display_view == "dashboard" and not _batt_warn:
                         if _ui_screen == "servo":
                             tft_render_servo()
+                        elif _voice_active():
+                            tft_render_chat()
                         else:
                             tft_render_dashboard(sensors)
             if poller is not None:

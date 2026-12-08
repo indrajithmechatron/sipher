@@ -47,6 +47,9 @@ node_modules/
 dist/
 .vite/
 
+# Local machine backups (Pi rootfs + boot partition, never commit)
+/backup/
+
 # OS
 Thumbs.db
 .DS_Store
