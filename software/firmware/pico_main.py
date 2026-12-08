@@ -14,7 +14,7 @@ try:
 except ImportError:
     uselect = None
 
-FW_VERSION = "sipher-pico-main-v10"
+FW_VERSION = "sipher-pico-main-v11"
 
 # ---------------------------------------------------------------------------
 # Hardware init — dual I2C buses
@@ -1310,7 +1310,7 @@ def cmd_clear():
     return {"clear": "ok"}
 
 def tft_render_dashboard(s):
-    """Render the original compact dashboard to the ILI9341 (landscape 320x240)."""
+    """FRIDAY-style HUD dashboard on the ILI9341 (landscape 320x240)."""
     if _batt_warn:
         return tft_render_low_battery(_batt_last_v, _batt_anim_phase)
     try:
@@ -1321,6 +1321,14 @@ def tft_render_dashboard(s):
         spi = _tft_init_spi()
         if spi is None:
             return {"render": "no_spi"}
+        global _hud_frame, _ui_menu_open, _ui_selected
+        try:
+            _hud_frame
+        except NameError:
+            _hud_frame = 0
+        _hud_frame = (_hud_frame + 1) % 120
+        fr = _hud_frame
+
         w, h = 320, 240
         buf = bytearray(w * h * 2)
         fb = framebuf.FrameBuffer(buf, w, h, framebuf.RGB565)
@@ -1330,93 +1338,203 @@ def tft_render_dashboard(s):
         RED = 0xF800
         YELLOW = 0xFFE0
         CYAN = 0x07FF
+        ORANGE = 0xFD20
         BLUE = 0x001F
-        GRAY = 0x8410
+        GRAY = 0x4208
+        DIM = 0x18E3
+        C2 = 0x03EF  # dim cyan
+        O2 = 0xA2A0  # dim orange
+
+        def bracket(x, y, bw, bh, col, l=10):
+            fb.hline(x, y, l, col); fb.vline(x, y, l, col)
+            fb.hline(x + bw - l, y, l, col); fb.vline(x + bw - 1, y, l, col)
+            fb.hline(x, y + bh - 1, l, col); fb.vline(x, y + bh - l, l, col)
+            fb.hline(x + bw - l, y + bh - 1, l, col); fb.vline(x + bw - 1, y + bh - l, l, col)
+
+        def arc_cx(cx, cy, r, c0, c1, col):
+            # rough arc using points (c0..c1 in 1/60th of circle)
+            for i in range(c0, c1):
+                a = i * 6.28318 / 60.0
+                # integer trig approx
+                # use small lookup
+                pass
+
+        def ring(cx, cy, r, col):
+            # draw circle ring via midpoint-ish points
+            for deg in range(0, 360, 6):
+                # cheap sin/cos approx table
+                import math
+                a = deg * 0.0174533
+                x = cx + int(r * math.cos(a))
+                y = cy + int(r * math.sin(a))
+                if 0 <= x < w and 0 <= y < h:
+                    fb.pixel(x, y, col)
+
+        def ring_arc(cx, cy, r, start_deg, end_deg, col):
+            import math
+            d = start_deg
+            while d != end_deg:
+                a = d * 0.0174533
+                x = cx + int(r * math.cos(a))
+                y = cy + int(r * math.sin(a))
+                if 0 <= x < w and 0 <= y < h:
+                    fb.pixel(x, y, col)
+                d = (d + 3) % 360
+                if d == start_deg:
+                    break
 
         fb.fill(BLACK)
-        # header
-        fb.fill_rect(0, 0, w, 22, BLUE)
-        fb.text("DASHBOARD 2", 4, 7, WHITE)
-        fb.text("MODE:" + str(_op_mode).upper(), 150, 7, YELLOW)
-        if s is not None:
-            fb.text("UP:" + str(s.get("uptime_s", 0)) + "s", 250, 7, WHITE)
 
-        y = 26
-        # Battery panel
-        fb.rect(2, y, 156, 62, CYAN)
-        fb.text("BATTERY", 6, y + 4, CYAN)
-        ina = (s or {}).get("ina") if isinstance(s, dict) else None
-        if isinstance(ina, dict):
-            v = ina.get("voltage_v", 0)
-            i = ina.get("current_ma", 0)
-            p = ina.get("power_mw", 0)
-            fb.text("V:  " + str(v) + " V", 6, y + 16, WHITE)
-            fb.text("I:  " + str(i) + " mA", 6, y + 26, WHITE)
-            fb.text("P:  " + str(p) + " mW", 6, y + 36, WHITE)
-            if isinstance(v, (int, float)) and 0 < v < _BATT_WARN_V:
-                fb.text("LOW BATTERY", 6, y + 48, RED)
-            else:
-                fb.text("OK", 6, y + 48, GREEN)
+        # animated scan line
+        scan_y = 24 + (fr * 2) % (h - 28)
+        fb.hline(0, scan_y, w, DIM)
+        fb.hline(0, (scan_y + 2) % h, w, 0x0841)
+
+        # top HUD bar
+        fb.fill_rect(0, 0, w, 24, 0x0208)
+        fb.hline(0, 24, w, CYAN)
+        fb.hline(0, 23, w, C2)
+        # animated accent blocks
+        for i in range(6):
+            bx = 120 + i * 10 + (fr % 10)
+            if bx < 200:
+                fb.fill_rect(bx, 2, 4, 3, CYAN if i == (fr // 4) % 6 else C2)
+        fb.text("SIPHER", 4, 4, CYAN)
+        fb.text("// F.R.I.D.A.Y", 56, 4, ORANGE)
+        fb.text(str(_op_mode).upper(), 190, 4, YELLOW)
+        # blinking online dot
+        if (fr // 10) % 2 == 0:
+            fb.fill_rect(176, 6, 6, 6, GREEN)
         else:
-            fb.text("no data", 6, y + 16, GRAY)
+            fb.rect(176, 6, 6, 6, GREEN)
+        fb.text("ONLINE", 184, 4, GREEN) if False else None
+        if s is not None:
+            fb.text("T+" + str(s.get("uptime_s", 0)), 266, 4, WHITE)
+
+        # corner brackets
+        bracket(0, 26, 158, 86, C2, 12)
+        bracket(160, 26, 160, 86, C2, 12)
+        bracket(0, 114, 106, 56, C2, 8)
+        bracket(108, 114, 106, 56, C2, 8)
+        bracket(216, 114, 104, 56, C2, 8)
+        bracket(0, 172, 320, 66, O2, 12)
+
+        # Battery / power panel
+        fb.text("POWER CORE", 6, 30, CYAN)
+        ina = (s or {}).get("ina") if isinstance(s, dict) else None
+        v = ina.get("voltage_v", 0) if isinstance(ina, dict) else 0
+        i = ina.get("current_ma", 0) if isinstance(ina, dict) else 0
+        pwr = ina.get("power_mw", 0) if isinstance(ina, dict) else 0
+        # battery ring
+        cx, cy, r = 48, 74, 22
+        ring(cx, cy, r, DIM)
+        ring(cx, cy, r - 1, DIM)
+        # fill arc based on voltage 6.0-8.4
+        try:
+            pct = max(0.0, min(1.0, (float(v) - 6.0) / 2.4))
+        except Exception:
+            pct = 0.0
+        end_deg = int(270 * pct)  # 0..270
+        d = 0
+        import math
+        while d <= end_deg:
+            a = (135 + d) * 0.0174533
+            for rr in (r - 3, r - 2, r - 1):
+                x = cx + int(rr * math.cos(a))
+                y2 = cy + int(rr * math.sin(a))
+                if 0 <= x < w and 0 <= y2 < h:
+                    fb.pixel(x, y2, GREEN if pct > 0.25 else RED)
+            d += 6
+        fb.text(str(v) + "V", 34, 70, WHITE)
+        fb.text("I:" + str(i) + "mA", 82, 50, WHITE)
+        fb.text("P:" + str(pwr) + "mW", 82, 62, WHITE)
+        status = "NOMINAL" if (isinstance(v, (int, float)) and v >= _BATT_WARN_V) else "LOW PWR"
+        fb.text(status, 82, 78, GREEN if status == "NOMINAL" else RED)
+        # animated pulse bar
+        pulse = 20 + (fr % 40)
+        fb.fill_rect(82, 94, pulse, 3, CYAN)
+        fb.rect(82, 94, 62, 3, C2)
 
         # IMU panel
-        fb.rect(162, y, 156, 62, GREEN)
-        fb.text("IMU", 166, y + 4, GREEN)
+        fb.text("INERTIAL", 166, 30, CYAN)
         mpu = (s or {}).get("mpu") if isinstance(s, dict) else None
+        yaw = (s or {}).get("yaw_deg", 0)
         if isinstance(mpu, list) and len(mpu) >= 6:
-            fb.text("AX:" + str(mpu[0]), 166, y + 16, WHITE)
-            fb.text("AY:" + str(mpu[1]), 166, y + 26, WHITE)
-            fb.text("AZ:" + str(mpu[2]), 166, y + 36, WHITE)
-            fb.text("YAW:" + str((s or {}).get("yaw_deg", 0)), 166, y + 46, WHITE)
+            ax, ay, az = mpu[0], mpu[1], mpu[2]
+            fb.text("AX " + str(ax), 166, 46, WHITE)
+            fb.text("AY " + str(ay), 166, 58, WHITE)
+            fb.text("AZ " + str(az), 166, 70, WHITE)
+            fb.text("YAW " + str(yaw), 166, 82, ORANGE)
+            # small bar graph for ax/ay/az
+            for bi, bv in enumerate([ax, ay, az]):
+                try:
+                    bvf = max(-20000, min(20000, float(bv)))
+                except Exception:
+                    bvf = 0
+                bl = int((bvf + 20000) / 40000 * 50)
+                by = 48 + bi * 12
+                fb.hline(250, by + 3, 50, DIM)
+                fb.fill_rect(250, by, max(1, bl), 3, CYAN)
         else:
-            fb.text("no imu", 166, y + 16, GRAY)
+            fb.text("NO IMU DATA", 166, 50, GRAY)
 
-        y = 92
         # Distance panel
-        fb.rect(2, y, 104, 52, YELLOW)
-        fb.text("DISTANCE", 6, y + 4, YELLOW)
+        fb.text("RANGE", 6, 118, ORANGE)
         vl = (s or {}).get("vl53_mm") if isinstance(s, dict) else None
-        fb.text(str(vl) + " mm", 6, y + 20, WHITE)
+        fb.text(str(vl) + "mm", 6, 134, WHITE)
+        # radar sweep animation
+        rx, ry = 78, 148
+        for rd in range(0, 180, 15):
+            a = (180 + rd) * 0.0174533
+            x = rx + int(18 * math.cos(a))
+            y2 = ry + int(10 * math.sin(a))
+            fb.pixel(x, y2, DIM)
+        sweep = (fr * 6) % 180
+        a = (180 + sweep) * 0.0174533
+        fb.line(rx, ry, rx + int(18 * math.cos(a)), ry + int(10 * math.sin(a)), CYAN)
         if isinstance(vl, int) and vl < 100:
-            fb.text("CLOSE", 6, y + 32, RED)
+            fb.text("PROX!", 6, 152, RED)
 
         # GPS panel
-        fb.rect(110, y, 104, 52, CYAN)
-        fb.text("GPS", 114, y + 4, CYAN)
+        fb.text("NAV/GPS", 114, 118, CYAN)
         gps = (s or {}).get("gps") if isinstance(s, dict) else None
         if isinstance(gps, dict):
-            fb.text("fix:" + str(gps.get("fix", False)), 114, y + 16, WHITE)
-            fb.text("sat:" + str(gps.get("satellites", "-")), 114, y + 26, WHITE)
-            fb.text("spd:" + str(gps.get("speed_knots", "-")), 114, y + 36, WHITE)
+            fix = gps.get("fix", False)
+            fb.text("FIX " + str(fix), 114, 132, GREEN if fix else ORANGE)
+            fb.text("SAT " + str(gps.get("satellites", "-")), 114, 144, WHITE)
+            fb.text("SPD " + str(gps.get("speed_knots", "-")), 114, 156, WHITE)
         else:
-            fb.text("no gps", 114, y + 16, GRAY)
+            fb.text("NO LOCK", 114, 136, GRAY)
 
         # Servo/PCA panel
-        fb.rect(218, y, 100, 52, GREEN)
-        fb.text("SERVOS", 222, y + 4, GREEN)
+        fb.text("ACTUATORS", 222, 118, CYAN)
         pca = (s or {}).get("pca") if isinstance(s, dict) else None
         if isinstance(pca, dict):
-            fb.text("present:" + str(pca.get("present", False)), 222, y + 16, WHITE)
+            present = pca.get("present", False)
+            fb.text("PCA " + ("OK" if present else "OFF"), 222, 132, GREEN if present else RED)
             pulses = pca.get("pulse_us") or []
             if pulses:
-                fb.text("ch0:" + str(pulses[0]) + "us", 222, y + 26, WHITE)
+                fb.text("CH0 " + str(pulses[0]), 222, 144, WHITE)
+            fb.text("12CH", 222, 156, WHITE)
         else:
-            fb.text("no pca", 222, y + 16, GRAY)
+            fb.text("NO PCA", 222, 136, GRAY)
 
-        y = 148
-        # Mode / control help panel
-        fb.rect(2, y, 316, 88, GRAY)
-        global _ui_menu_open, _ui_selected
-        fb.text("MODE SELECT (UP/DOWN, SEL=apply)", 6, y + 4, GRAY)
+        # Bottom: mode/system strip
+        fb.text("SYS.MOD", 6, 176, ORANGE)
         for i, m in enumerate(_MODES):
-            col = YELLOW if i == _ui_selected else WHITE
-            prefix = "> " if i == _ui_selected else "  "
-            fb.text(prefix + m, 6, y + 16 + i * 10, col)
-        fb.text("estop:" + str((s or {}).get("estop", False)), 170, y + 16, RED if (s or {}).get("estop") else GREEN)
-        fb.text("view: " + _display_view, 170, y + 26, WHITE)
-        fb.text("menu: " + ("OPEN" if _ui_menu_open else "closed"), 170, y + 36, WHITE)
-        fb.text("L=IMG R=DASH O=SERVO M=MENU", 6, y + 76, GRAY)
+            col = YELLOW if i == _ui_selected else (CYAN if i == (fr // 20) % len(_MODES) and i == _ui_selected else GRAY)
+            prefix = ">" if i == _ui_selected else " "
+            fb.text(prefix + m[:7], 6 + i * 52, 190, YELLOW if i == _ui_selected else WHITE)
+        estop = (s or {}).get("estop", False)
+        fb.text("ESTOP", 6, 206, RED if estop else DIM)
+        fb.text("ARMED" if not estop else "HALT", 50, 206, GREEN if not estop else RED)
+        fb.text("VIEW:" + _display_view.upper(), 120, 206, CYAN)
+        fb.text("MENU:" + ("OPEN" if _ui_menu_open else "CLOSED"), 220, 206, WHITE)
+        # animated bottom scan bar
+        scan_x = (fr * 4) % w
+        fb.fill_rect(scan_x, 234, 24, 2, ORANGE)
+        fb.hline(0, 236, w, 0x2104)
+        fb.text("FRIDAY HUD v1  //  SIPHER", 6, 224, C2)
 
         # blit
         _tft_set_window(0, 0, w - 1, h - 1)
