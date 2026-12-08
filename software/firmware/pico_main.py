@@ -14,7 +14,7 @@ try:
 except ImportError:
     uselect = None
 
-FW_VERSION = "sipher-pico-main-v12"
+FW_VERSION = "sipher-pico-main-v11"
 
 # ---------------------------------------------------------------------------
 # Hardware init — dual I2C buses
@@ -1749,69 +1749,6 @@ def _tft_fill_rect_spi(x, y, w, h, color):
             remaining = 0
     _TFT_CS.value(1)
 
-def tft_render_cartoon(phase=0):
-    \"\"\"Simple cartoon scene: two robot buddies playing with a ball.\"\"\"
-    try:
-        import framebuf, math
-    except Exception:
-        return {"render":"no_framebuf"}
-    try:
-        spi=_tft_init_spi()
-        if spi is None: return {"render":"no_spi"}
-        global _hud_frame
-        try: _hud_frame
-        except NameError: _hud_frame=0
-        _hud_frame=(_hud_frame+1)%120
-        fr=_hud_frame
-        w,h=320,240
-        buf=bytearray(w*h*2)
-        fb=framebuf.FrameBuffer(buf,w,h,framebuf.RGB565)
-        BLACK=0x0000; WHITE=0xFFFF; CYAN=0x07FF; ORANGE=0xFD20; GREEN=0x07E0; YELLOW=0xFFE0; PINK=0xF81F; GRAY=0x4208
-        fb.fill(0x0008)
-        fb.fill_rect(0,190,w,50,0x0204); fb.hline(0,190,w,CYAN)
-        for i,(sx,sy) in enumerate([(20,20),(60,40),(280,25),(300,60),(150,18),(240,45)]):
-            if ((fr//5)+i)%3: fb.pixel(sx,sy,WHITE); fb.pixel(sx+1,sy,WHITE)
-        fb.text("SIPHER REST MODE",90,8,CYAN); fb.text("play time!",130,20,ORANGE)
-        b1=abs(((fr%20)-10))//3; x1,y1=80,150-b1
-        fb.fill_rect(x1-18,y1-20,36,28,0x03EF); fb.rect(x1-18,y1-20,36,28,CYAN)
-        fb.fill_rect(x1-14,y1-42,28,20,0x0410); fb.rect(x1-14,y1-42,28,20,CYAN)
-        blink=1 if (fr%40)<3 else 0
-        if blink:
-            fb.hline(x1-8,y1-34,4,WHITE); fb.hline(x1+4,y1-34,4,WHITE)
-        else:
-            fb.fill_rect(x1-8,y1-36,4,4,WHITE); fb.fill_rect(x1+4,y1-36,4,4,WHITE)
-            fb.pixel(x1-6,y1-34,BLACK); fb.pixel(x1+6,y1-34,BLACK)
-        fb.vline(x1,y1-52,10,CYAN); fb.pixel(x1,y1-53,ORANGE)
-        arm=4 if (fr//10)%2==0 else -4
-        fb.line(x1-18,y1-10,x1-30,y1-2+arm,CYAN); fb.line(x1+18,y1-10,x1+32,y1-18-arm,CYAN)
-        fb.line(x1-8,y1+8,x1-12,y1+28+b1,CYAN); fb.line(x1+8,y1+8,x1+12,y1+28+b1,CYAN)
-        fb.text("BUD",x1-12,y1+32+b1,GREEN)
-        b2=abs((((fr+10)%20)-10))//3; x2,y2=240,150-b2
-        fb.fill_rect(x2-18,y2-20,36,28,0xA2A0); fb.rect(x2-18,y2-20,36,28,ORANGE)
-        fb.fill_rect(x2-14,y2-42,28,20,0x5280); fb.rect(x2-14,y2-42,28,20,ORANGE)
-        if blink:
-            fb.hline(x2-8,y2-34,4,WHITE); fb.hline(x2+4,y2-34,4,WHITE)
-        else:
-            fb.fill_rect(x2-8,y2-36,4,4,WHITE); fb.fill_rect(x2+4,y2-36,4,4,WHITE)
-            fb.pixel(x2-7,y2-34,BLACK); fb.pixel(x2+5,y2-34,BLACK)
-        fb.vline(x2-10,y2-50,8,ORANGE); fb.vline(x2+10,y2-50,8,ORANGE)
-        fb.pixel(x2-10,y2-51,PINK); fb.pixel(x2+10,y2-51,PINK)
-        arm2=-4 if (fr//10)%2==0 else 4
-        fb.line(x2-18,y2-10,x2-32,y2-18-arm2,ORANGE); fb.line(x2+18,y2-10,x2+30,y2-2+arm2,ORANGE)
-        fb.line(x2-8,y2+8,x2-12,y2+28+b2,ORANGE); fb.line(x2+8,y2+8,x2+12,y2+28+b2,ORANGE)
-        fb.text("PAL",x2-12,y2+32+b2,YELLOW)
-        t=(fr%40)/39.0
-        bx=int(x1+20+(x2-x1-40)*(t if (fr//40)%2==0 else (1-t)))
-        by=int(120-50*math.sin(t*3.14159))
-        fb.fill_rect(bx-4,by-4,8,8,YELLOW); fb.rect(bx-4,by-4,8,8,ORANGE)
-        if abs(bx-x1)<40 or abs(bx-x2)<40: fb.text("<3",155,max(50,70-(fr%10)),PINK)
-        fb.text("FRIDAY: buddies online :)",60,220,WHITE)
-        _tft_set_window(0,0,w-1,h-1); _TFT_CS.value(0); _TFT_DC.value(1); spi.write(buf); _TFT_CS.value(1)
-        return {"render":"ok"}
-    except Exception as e:
-        return {"render":"error","detail":str(e)}
-
-
 def tft_render_low_battery(voltage=0.0, phase=0):
     """Full-screen low-voltage takeover: the uploaded battery image.
 
@@ -2007,12 +1944,10 @@ def cmd_display_view(view=None):
     global _display_view
     if view == "toggle":
         _display_view = "dashboard" if _display_view == "image" else "image"
-    elif view in ("image", "dashboard", "cartoon", "rest"):
-        _display_view = "cartoon" if view == "rest" else view
+    elif view in ("image", "dashboard"):
+        _display_view = view
     if _display_view == "image":
         return cmd_show_image()
-    if _display_view == "cartoon":
-        return tft_render_cartoon()
     if _ui_screen == "servo":
         return tft_render_servo()
     if _voice_active():
